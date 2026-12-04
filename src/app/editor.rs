@@ -422,16 +422,29 @@ impl HanjiApp {
                 .items_center()
                 .gap_2(),
         )
-        // 시트 목록 칸이 숨은 책 스타일 화면에서는 패널 다시 열기 버튼을 여기 둔다.
-        .when(self.book_style.is_some() && !self.sidebar_visible, |this| {
-            #[cfg(target_os = "macos")]
-            let this = this.pl(px(TRAFFIC_LIGHT_SPACE));
+        // 시트 목록 칸이 없는 화면(책 스타일, 또는 시트 목록 가리기)에서는 패널 다시 열기 버튼을 여기 둔다.
+        .when(
+            (self.book_style.is_some() || !self.sheet_list_visible) && !self.sidebar_visible,
+            |this| {
+                #[cfg(target_os = "macos")]
+                let this = this.pl(px(TRAFFIC_LIGHT_SPACE));
+                this.child(tool_group(pal).child(
+                    icon_button("show-sidebar", icons::panel(), true, pal).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.set_sidebar_visible(true, cx);
+                        },
+                    )),
+                ))
+            },
+        )
+        // 시트 목록을 가렸으면 다시 보기 버튼을 여기 둔다(책 스타일 화면은 시트 목록이 없다).
+        .when(self.book_style.is_none() && !self.sheet_list_visible, |this| {
             this.child(tool_group(pal).child(
-                icon_button("show-sidebar", icons::panel(), true, pal).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.set_sidebar_visible(true, cx);
-                    },
-                )),
+                icon_button("show-sheet-list", icons::all_sheets(), true, pal).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set_sheet_list_visible(true, cx);
+                    }),
+                ),
             ))
         })
         .child(

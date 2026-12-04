@@ -55,6 +55,8 @@ menu.special_characters: "Special Characters…"
 menu.manage_extensions: "Manage Extensions…"
 menu.hide_sidebar: "Hide Library"
 menu.show_sidebar: "Show Library"
+menu.hide_sheet_list: "Hide Sheet List"
+menu.show_sheet_list: "Show Sheet List"
 menu.hide_assistant: "Hide AI Assistant"
 menu.show_assistant: "Show AI Assistant"
 

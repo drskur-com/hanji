@@ -55,6 +55,8 @@ menu.special_characters: "특수 문자…"
 menu.manage_extensions: "확장 관리…"
 menu.hide_sidebar: "보관함 가리기"
 menu.show_sidebar: "보관함 보기"
+menu.hide_sheet_list: "시트 목록 가리기"
+menu.show_sheet_list: "시트 목록 보기"
 menu.hide_assistant: "AI 어시스턴트 가리기"
 menu.show_assistant: "AI 어시스턴트 보기"
 

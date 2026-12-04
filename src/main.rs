@@ -81,6 +81,7 @@ actions!(
         FormatNumberedList,
         FormatQuote,
         ToggleSidebar,
+        ToggleSheetList,
         ToggleAssistant,
         TogglePreview,
         ToggleTheme,

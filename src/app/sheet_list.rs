@@ -150,7 +150,7 @@ impl HanjiApp {
             })
     }
 
-    /// 사이드바 2단: 선택한 그룹(또는 "모두")의 시트 목록. 항상 보인다.
+    /// 사이드바 2단: 선택한 그룹(또는 "모두")의 시트 목록. `보기` 메뉴에서 가릴 수 있다.
     pub(super) fn render_sheet_column(
         &self,
         cx: &mut Context<Self>,

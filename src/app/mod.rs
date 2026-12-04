@@ -56,7 +56,7 @@ use crate::menus::{PanelsVisible, install_menus};
 use crate::{
     CloseLibrary, CompileProject, OpenDictation, OpenLibrary, QuitApp, SaveSheet, SetTheme,
     ShowAbout, ToggleAssistant, ToggleBold, ToggleItalic, ToggleLineGroup, TogglePreview,
-    ToggleSidebar, ToggleTheme, library, markdown, theme,
+    ToggleSheetList, ToggleSidebar, ToggleTheme, library, markdown, theme,
 };
 use style::*;
 
@@ -91,8 +91,10 @@ pub(super) enum GroupFamily {
 }
 
 pub(crate) struct HanjiApp {
-    /// 사이드바 1단(섹션+그룹) 표시 여부. 2단(시트 목록)은 항상 보인다.
+    /// 사이드바 1단(섹션+그룹) 표시 여부.
     sidebar_visible: bool,
+    /// 사이드바 2단(시트 목록) 표시 여부. `보기` 메뉴에서 숨길 수 있다.
+    sheet_list_visible: bool,
     /// 오른쪽 어시스턴트 패널 표시 여부.
     assistant_visible: bool,
     /// 어시스턴트 패널에 대화 대신 대화 기록을 보이는지.
@@ -204,6 +206,7 @@ impl HanjiApp {
         });
         let mut app = HanjiApp {
             sidebar_visible: true,
+            sheet_list_visible: true,
             assistant_visible: false,
             assistant_history: false,
             assistant_sheet_only: false,
@@ -370,6 +373,21 @@ impl HanjiApp {
         self.sync_panel_menus(cx);
     }
 
+    fn on_toggle_sheet_list(
+        &mut self,
+        _: &ToggleSheetList,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_sheet_list_visible(!self.sheet_list_visible, cx);
+    }
+
+    /// 시트 목록을 보이거나 가리고, `View` 메뉴 항목 이름을 맞춘다.
+    pub(super) fn set_sheet_list_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.sheet_list_visible = visible;
+        self.sync_panel_menus(cx);
+    }
+
     fn on_toggle_assistant(&mut self, _: &ToggleAssistant, _: &mut Window, cx: &mut Context<Self>) {
         self.set_assistant_visible(!self.assistant_visible, cx);
     }
@@ -383,6 +401,7 @@ impl HanjiApp {
     fn sync_panel_menus(&self, cx: &mut Context<Self>) {
         cx.set_global(PanelsVisible {
             sidebar: self.sidebar_visible,
+            sheet_list: self.sheet_list_visible,
             assistant: self.assistant_visible,
         });
         install_menus(cx);
@@ -683,7 +702,7 @@ impl HanjiApp {
             .size_full()
             .child(self.render_library_panel(cx, pal))
             // 책 스타일 화면은 폼과 미리보기를 나란히 두려고 시트 목록 칸까지 쓴다.
-            .when(self.book_style.is_none(), |this| {
+            .when(self.book_style.is_none() && self.sheet_list_visible, |this| {
                 this.child(self.render_sheet_column(cx, pal))
             })
             .child(self.render_editor_column(cx, pal))
@@ -724,6 +743,7 @@ impl Render for HanjiApp {
             .on_action(cx.listener(Self::on_import_project))
             .on_action(cx.listener(Self::on_show_about))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_sheet_list))
             .on_action(cx.listener(Self::on_toggle_assistant))
             .on_action(cx.listener(Self::on_toggle_bold))
             .on_action(cx.listener(Self::on_toggle_italic))

@@ -14,7 +14,7 @@ use crate::{
     InsertImage, InsertLink, InsertSpecialChar, InsertTable, InsertVideo, ManageExtensions,
     NewSheet, OpenDictation, OpenLibrary, OpenSettings, QuitApp, RunExtensionCommand, SaveSheet,
     SearchSheets, SetTheme, ShowAbout, ToggleAssistant, ToggleBold, ToggleItalic, ToggleLineGroup,
-    ToggleSidebar, theme,
+    ToggleSheetList, ToggleSidebar, theme,
 };
 
 /// 메뉴 트리.
@@ -164,6 +164,11 @@ pub(crate) fn build_menus(
     } else {
         t!("menu.show_sidebar")
     };
+    let sheet_list_label = if panels.sheet_list {
+        t!("menu.hide_sheet_list")
+    } else {
+        t!("menu.show_sheet_list")
+    };
     let assistant_label = if panels.assistant {
         t!("menu.hide_assistant")
     } else {
@@ -171,6 +176,7 @@ pub(crate) fn build_menus(
     };
     let mut view_items = vec![
         MenuItem::action(sidebar_label, ToggleSidebar),
+        MenuItem::action(sheet_list_label, ToggleSheetList),
         MenuItem::action(assistant_label, ToggleAssistant),
     ];
     if !theme_items.is_empty() {
@@ -196,10 +202,11 @@ pub(crate) struct ExtensionCommands(pub(crate) Vec<(String, usize, String)>);
 
 impl Global for ExtensionCommands {}
 
-/// 사이드바(보관함)와 AI 어시스턴트 패널이 보이는지. `View`의 보기/가리기 항목 이름을 정할 때 읽는다.
+/// 사이드바(보관함)·시트 목록·AI 어시스턴트 패널이 보이는지. `View`의 보기/가리기 항목 이름을 정할 때 읽는다.
 #[derive(Clone, Copy)]
 pub(crate) struct PanelsVisible {
     pub(crate) sidebar: bool,
+    pub(crate) sheet_list: bool,
     pub(crate) assistant: bool,
 }
 
@@ -207,6 +214,7 @@ impl Default for PanelsVisible {
     fn default() -> Self {
         Self {
             sidebar: true,
+            sheet_list: true,
             assistant: false,
         }
     }
