@@ -249,19 +249,69 @@ mod imp {
         format!("'{}'", path.to_string_lossy().replace('\'', "''"))
     }
 
-    pub(crate) fn install(installation: &Installation, msi: &Path) -> Result<(), Error> {
-        // 앱이 끝나야 파일을 바꿀 수 있으므로 기다렸다가 설치하고 다시 띄운다.
-        let script = format!(
+    /// 설치 보조 프로세스가 msiexec 종료 코드를 남기는 파일. 다음에 앱을 띄울 때 읽는다.
+    fn result_path() -> PathBuf {
+        std::env::temp_dir()
+            .join("hanji-update")
+            .join("install-result.txt")
+    }
+
+    /// msiexec의 자세한 기록(`/l*v`).
+    pub(crate) fn log_path() -> PathBuf {
+        std::env::temp_dir()
+            .join("hanji-update")
+            .join("install.log")
+    }
+
+    /// 앱(`pid`)이 끝나기를 기다렸다가 MSI를 설치하고 결과를 남긴 뒤 앱을 다시 띄우는 PowerShell.
+    pub(super) fn install_script(
+        pid: u32,
+        msi: &Path,
+        log: &Path,
+        result: &Path,
+        exe: &Path,
+    ) -> String {
+        format!(
             "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
-             $p = Start-Process -FilePath msiexec.exe -ArgumentList @('/i', '\"' + {msi} + '\"', '/passive', '/norestart') -Wait -PassThru; \
-             if ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) {{ Remove-Item -LiteralPath {msi} -ErrorAction SilentlyContinue }}; \
+             $code = 1603; \
+             try {{ \
+               $p = Start-Process -FilePath msiexec.exe -Verb RunAs -Wait -PassThru \
+                 -ArgumentList @('/i', '\"' + {msi} + '\"', '/passive', '/norestart', '/l*v', '\"' + {log} + '\"'); \
+               $code = $p.ExitCode \
+             }} catch {{ $code = 1602 }}; \
+             Set-Content -LiteralPath {result} -Value $code -ErrorAction SilentlyContinue; \
+             if ($code -eq 0 -or $code -eq 3010) {{ Remove-Item -LiteralPath {msi} -ErrorAction SilentlyContinue }}; \
              Start-Process -FilePath {exe}",
-            pid = std::process::id(),
             msi = quote(msi),
-            exe = quote(&installation.exe),
+            log = quote(log),
+            result = quote(result),
+            exe = quote(exe),
+        )
+    }
+
+    pub(crate) fn install(installation: &Installation, msi: &Path) -> Result<(), Error> {
+        let result = result_path();
+        let _ = std::fs::remove_file(&result);
+        // 앱이 끝나야 파일을 바꿀 수 있으므로 기다렸다가 설치하고 다시 띄운다.
+        // MSI는 Program Files에 모든 사용자용으로 설치하므로 관리자 권한이 든다. 숨긴 창에서 띄운
+        // msiexec는 권한 상승(UAC) 창을 뒷전에 띄우거나 상승하지 못해 실패할 수 있어, `-Verb RunAs`로
+        // 먼저 권한을 얻는다. 사용자가 거절하면 Start-Process가 예외를 던져 1602(사용자 취소)로 남긴다.
+        // 종료 코드는 파일에 남겨 다음 시작 때 알린다(실패 원인은 `/l*v` 기록에 있다).
+        let script = install_script(
+            std::process::id(),
+            msi,
+            &log_path(),
+            &result,
+            &installation.exe,
         );
         Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+            ])
             .arg(script)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
@@ -274,7 +324,31 @@ mod imp {
     pub(crate) fn relaunch(_: &Installation) -> Result<(), Error> {
         Ok(())
     }
+
+    /// 지난 설치가 실패했으면 그 msiexec 종료 코드. 한 번 읽으면 지운다.
+    pub(crate) fn take_install_failure() -> Option<i32> {
+        let path = result_path();
+        let text = std::fs::read_to_string(&path).ok()?;
+        let _ = std::fs::remove_file(&path);
+        let code: i32 = text.trim().trim_start_matches('\u{feff}').parse().ok()?;
+        (code != 0 && code != 3010).then_some(code)
+    }
 }
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn take_install_failure() -> Option<i32> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn log_path() -> PathBuf {
+    std::env::temp_dir()
+        .join("hanji-update")
+        .join("install.log")
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) use imp::{log_path, take_install_failure};
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
@@ -297,5 +371,40 @@ mod imp {
 
     pub(crate) fn relaunch(_: &Installation) -> Result<(), Error> {
         installation().map(|_| ())
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::imp::install_script;
+    use std::path::Path;
+    use std::process::Command;
+
+    #[test]
+    fn the_install_script_parses() {
+        let script = install_script(
+            1234,
+            Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\hanji-update\Hanji-1.2.3-x64.msi"),
+            Path::new(r"C:\Temp\hanji-update\install.log"),
+            Path::new(r"C:\Temp\hanji-update\install-result.txt"),
+            Path::new(r"C:\Program Files\Hanji\Hanji.exe"),
+        );
+        assert!(script.contains("-Verb RunAs"), "{script}");
+        assert!(script.contains("'/l*v'"), "{script}");
+        // PowerShell의 구문 분석기로 읽어 오류가 없는지 본다(실행하지 않는다).
+        let check = format!(
+            "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); \
+             if ($e.Count) {{ $e | ForEach-Object {{ $_.Message }}; exit 1 }}",
+            format!("'{}'", script.replace('\'', "''"))
+        );
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &check])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{script}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 }

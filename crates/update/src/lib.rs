@@ -71,7 +71,10 @@ pub struct Version(pub u64, pub u64, pub u64);
 
 impl Version {
     pub fn parse(text: &str) -> Option<Self> {
-        let text = text.trim().trim_start_matches(['v', 'V']).trim_start_matches('.');
+        let text = text
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .trim_start_matches('.');
         let core = text.split(['-', '+']).next()?;
         let mut parts = core.split('.');
         let major = parts.next()?.parse().ok()?;
@@ -189,7 +192,9 @@ fn client(timeout: Option<Duration>) -> Result<reqwest::Client, Error> {
         Some(timeout) => builder.timeout(timeout),
         None => builder,
     };
-    builder.build().map_err(|err| Error::Network(err.to_string()))
+    builder
+        .build()
+        .map_err(|err| Error::Network(err.to_string()))
 }
 
 /// 새 버전이 있으면 그 릴리스를 돌려준다.
@@ -207,7 +212,10 @@ pub fn check(current: Version) -> Result<Option<Release>, Error> {
             return Ok(None);
         }
         if !response.status().is_success() {
-            return Err(Error::Network(format!("GitHub: HTTP {}", response.status())));
+            return Err(Error::Network(format!(
+                "GitHub: HTTP {}",
+                response.status()
+            )));
         }
         response
             .text()
@@ -244,7 +252,10 @@ pub fn download(asset: &Asset, progress: &Progress) -> Result<PathBuf, Error> {
     std::fs::create_dir_all(&dir)?;
     // 이름에 경로가 섞여 있으면 임시 폴더 밖으로 나갈 수 있다.
     if asset.name.contains(['/', '\\']) || asset.name.starts_with('.') {
-        return Err(Error::InvalidRelease(format!("Bad file name: {}", asset.name)));
+        return Err(Error::InvalidRelease(format!(
+            "Bad file name: {}",
+            asset.name
+        )));
     }
     let path = dir.join(&asset.name);
     let partial = dir.join(format!("{}.part", asset.name));
@@ -269,7 +280,9 @@ pub fn download(asset: &Asset, progress: &Progress) -> Result<PathBuf, Error> {
             .map_err(|err| Error::Network(err.to_string()))?
         {
             std::io::Write::write_all(&mut file, &chunk)?;
-            progress.done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            progress
+                .done
+                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }
         file.sync_all()?;
         Ok::<(), Error>(())
@@ -294,6 +307,12 @@ pub fn install(installation: &Installation, downloaded: &Path) -> Result<(), Err
 /// 아무것도 하지 않는다. 부른 뒤 앱을 끝낸다.
 pub fn relaunch(installation: &Installation) -> Result<(), Error> {
     platform::relaunch(installation)
+}
+
+/// 지난번 설치(Windows MSI)가 실패했으면 (msiexec 종료 코드, 기록 파일). 한 번만 돌려준다.
+/// macOS는 설치를 앱 안에서 하므로 늘 `None`.
+pub fn take_install_failure() -> Option<(i32, PathBuf)> {
+    platform::take_install_failure().map(|code| (code, platform::log_path()))
 }
 
 #[cfg(test)]

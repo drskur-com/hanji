@@ -59,6 +59,20 @@ impl HanjiApp {
     /// 시작할 때 한 번, 조용히 확인한다. 개발 빌드나 스스로 바꿀 수 없는 설치(번들 밖, ad-hoc 서명)는
     /// 건너뛴다. 설정 `check_updates = false`면 하지 않는다.
     pub(super) fn schedule_update_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 지난번 Windows 설치가 실패했으면 알린다(설치는 앱이 끝난 뒤 따로 도는 프로세스가 한다).
+        if let Some((code, log)) = hanji_update::take_install_failure() {
+            let message = if code == 1602 {
+                t!("update.install_cancelled").into_owned()
+            } else {
+                t!(
+                    "update.install_failed",
+                    code = code,
+                    log = log.display().to_string()
+                )
+                .into_owned()
+            };
+            self.notify_update(message, window, cx);
+        }
         if cfg!(debug_assertions)
             || !crate::config::Config::load().check_updates()
             || hanji_update::installation().is_err()
