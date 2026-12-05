@@ -6,7 +6,7 @@ license = "MIT"
 
 [dependencies]
 # tree-sitter-*: 에디터 펜스 코드 블록 하이라이팅. markdown 문법이 펜스를 찾고 안쪽을 각 언어 문법에 넘긴다.
-gpui-kit = { version = "0.9", features = [
+gpui-kit = { version = "0.12", features = [
     "tree-sitter",
     "tree-sitter-markdown",
     "tree-sitter-javascript",
@@ -27,7 +27,7 @@ gpui-kit = { version = "0.9", features = [
 # 하이라이터에 편집 내용(`InputEdit`)을 넘길 때 쓴다. 버전은 gpui-component와 맞춘다.
 tree-sitter = "0.26"
 # `LineStyle`처럼 gpui-kit이 다시 내보내지 않는 타입용. 버전은 gpui-kit과 맞춘다.
-gpui-base = "0.9"
+gpui-base = "0.12"
 # UI 문자열 번역(`locales/<언어>/*.yml`). gpui-component와 같은 크레이트라 언어 설정을 함께 쓴다.
 rust-i18n = "4"
 sys-locale = "0.3"
@@ -59,7 +59,7 @@ krilla = "0.8"
 fontdb = "0.23"
 ttf-parser = "0.25"
 # 웹 주소 이미지 읽기·내려받기용 HTTP 클라이언트. 버전은 gpui(gpui-pre)와 맞춘다.
-reqwest_client = { version = "=0.3.12", package = "gpui-pre-reqwest-client" }
+reqwest_client = { version = "=0.3.15", package = "gpui-pre-reqwest-client" }
 # 로컬 캐시(할 일 색인 등, ADR-0024): 동기화하지 않는 OS 캐시 폴더의 키-값 파일. 값은 JSON으로 넣는다.
 redb = "4.4"
 serde_json = "1"

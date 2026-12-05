@@ -5,7 +5,7 @@
 use super::*;
 use crate::input::display_map::{InlineFragment, InputLine};
 
-impl<M: InputModeKind> TextElement<M> {
+impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     /// Lay out the blocks below the visible lines, each at the bottom of its line.
     pub(super) fn prepaint_line_blocks(
         &self,

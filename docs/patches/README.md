@@ -1,11 +1,12 @@
 # gpui-base 패치
 
-writer는 gpui-base 0.9.1을 `vendor/gpui-base`에 두고 `[patch.crates-io]`로 연결한다(ADR-0006).
+writer는 gpui-base 0.12.0을 `vendor/gpui-base`에 두고 `[patch.crates-io]`로 연결한다(ADR-0006).
 에디터의 줄 스타일·줄 블록·접힌 줄·줄 오버레이·스크롤 보정이 이 패치다.
-## 지금 상태: `gpui-base-0.9.1-writer-all.patch`
+## 지금 상태: `gpui-base-0.12.0-writer-all.patch`
 
-원본 0.9.1(`a/`) → 지금 vendor(`b/`)의 전체 차이다. 깨끗한 0.9.1의 최상위 폴더에서 `patch -p1`로
-적용하면 vendor와 같아진다. `gpui-base-0.8.0-writer.patch`는 0.8.0 때의 같은 차이로, 기록으로 남긴다.
+원본 0.12.0(`a/`) → 지금 vendor(`b/`)의 전체 차이다. 깨끗한 0.12.0의 최상위 폴더에서 `patch -p1`로
+적용하면 vendor와 같아진다. `gpui-base-0.9.1-writer-all.patch`·`gpui-base-0.8.0-writer.patch`는 그 판 때의
+같은 차이로, 기록으로 남긴다.
 
 우리 코드는 되도록 **원본 파일 밖**에 둔다. 원본 파일에는 연결부(구조체 필드, 호출 몇 줄, `mod` 선언)만
 남기고, 기능은 원본 파일의 자식 모듈(`#[path = "…_writer.rs"] mod writer;`)에 둔다. 자식 모듈은 부모의
@@ -24,6 +25,28 @@ writer는 gpui-base 0.9.1을 `vendor/gpui-base`에 두고 `[patch.crates-io]`로
 측정 `measured_wrap_boundaries_with`), `inline_tokens.rs`·`token_presentation.rs`의 파생 객체(문서에 저장하지 않는 토큰),
 `element.rs`의 레이아웃·그리기 연결부, `state.rs`의 필드와 붙여넣기·입력 변환 호출,
 `overscroll.rs`·`scroll_bounce.rs`의 스크롤 보정(ADR 없음, 아래 두 패치).
+
+### 0.12.0에서 달라진 점
+
+0.9.1 → 0.12.0은 원본 0.9.1을 공통 조상으로 둔 3-way 병합으로 올렸다(충돌 50곳, 모두 원본 파일의 연결부).
+업스트림에 같은 취지의 고침이 들어와 뺄 수 있는 우리 패치는 없었다. 업스트림의 `Spacer`(빈 행)·
+`LineDecoration`(행 배경)은 줄 블록·줄 스타일과 닮았지만 행 단위라 픽셀 높이 블록·글자 확대를 대신하지 못한다.
+
+- 세로 좌표: 업스트림이 긴 글에서도 어긋나지 않게 스크롤·행 위치를 `f64`로, 화면 맨 위 행
+  (`anchor_display_row`) 기준으로 셈한다. 업스트림은 모든 행이 `line_height`라고 보고 `행 × line_height`로
+  센다. 우리 행 높이 기하는 `RowGeometry`(`display_map_writer.rs`)로 묶어 `Rc`로 `LastLayout`과 나눠
+  갖고, `LastLayout::display_row_y`·보이는 범위 계산(`calculate_visible_range`)·세로 스크롤 결정
+  (`resolve_vertical_scroll_f64`)·스크롤 높이가 그것을 쓴다(`display_row_top_f64`·`content_height_f64`·
+  `display_row_at_y_f64`). 업스트림 `Spacer` 행이 섞이면 행 번호는 맞지만 우리는 `Spacer`를 쓰지 않는다.
+- 캐럿 y: 업스트림은 줄 안의 몇째 행인지를 `pos.y / line_height`로 셈하는데, 큰 행에서 틀리므로 줄 첫 행의
+  y에 `pos.y`를 더한다.
+- `text_wrapper.rs`: 업스트림이 고정폭 글꼴·글자 폭 표(`monospace_wrap`·`fast_wrap`)와 굵기·기울임 구간
+  (`FontSpan`) 측정을 넣었다. 보통 줄은 이 경로를 그대로 쓰고, 글자 크기·첫 줄 들여쓰기·인라인 객체가 있는
+  줄만 `measured_wrap_boundaries_with`로 잰다. `update_wrapped`가 `update_wrapped_ranges`로 바뀌어 이웃 줄
+  다시 스타일하기를 편집마다 그 안에서 한다.
+- 줄 모양 만들기(`layout_lines`): 업스트림은 화면에서 먼 행을 모양 짓지 않는다(`InputLine::unshaped`).
+  우리 행 배치(정렬·양쪽 정렬)는 글리프가 있어야 하므로 모든 행을 모양 짓는다.
+- `TextElement`가 줄 번호 렌더러 제네릭 `R`을 받는다(`element_writer.rs`의 `impl`도 맞췄다).
 
 ### 0.9.1에서 달라진 점
 
@@ -73,13 +96,15 @@ t=$(mktemp -d); ln -s <원본 gpui-base> $t/a; ln -s "$PWD/vendor/gpui-base" $t/
 
 # gpui-component 패치
 
-writer는 gpui-component 0.9.1도 `vendor/gpui-component`에 두고 `[patch.crates-io]`로 연결한다.
+writer는 gpui-component 0.12.0도 `vendor/gpui-component`에 두고 `[patch.crates-io]`로 연결한다.
 지금은 찾기(ctrl+F) 검색창의 한글 입력 버그 하나만 고친다. 고친 판이 나오면 지운다.
 
-## 지금 상태: `gpui-component-0.9.1-writer-all.patch`
+## 지금 상태: `gpui-component-0.12.0-writer-all.patch`
 
-원본 0.9.1(`a/`) → 지금 vendor(`b/`)의 전체 차이다. 깨끗한 0.9.1의 최상위 폴더에서 `patch -p1`로
-적용하면 vendor와 같아진다. `gpui-component-0.8.0-search-echo-ime.patch`는 0.8.0 때의 같은 차이다.
+원본 0.12.0(`a/`) → 지금 vendor(`b/`)의 전체 차이다. 깨끗한 0.12.0의 최상위 폴더에서 `patch -p1`로
+적용하면 vendor와 같아진다. `gpui-component-0.9.1-writer-all.patch`·`gpui-component-0.8.0-search-echo-ime.patch`는
+그 판 때의 같은 차이다. 0.12.0은 검색창 쪽 메아리 판별을 고치지 않아(바꾸기 동작 `ReplaceNext`·`ReplaceAll`만 더했다)
+패치가 충돌 없이 그대로 들어갔고, 회귀 테스트 두 개도 통과한다.
 
 0.9.1에서 업스트림이 앵커 비교를 뺐다(#3772, 아래 원인 1). 검색창 값 비교(원인 2)는 남아 있어,
 그 자리를 `wrote_query`로 바꾸는 부분만 패치로 남는다.
@@ -118,8 +143,8 @@ writer는 gpui-component 0.9.1도 `vendor/gpui-component`에 두고 `[patch.crat
    패키지 안에서 돌린다면 원본 패키지에는
    모노리포의 테스트 자료가 빠져 있어 그대로는 컴파일이 안 된다. gpui-kit 저장소(버전 맞는
    태그)에서 잠시 받아 와 다음 자리에 두면 된다(끝나면 지운다).
-   - `assets/assets/icons/arrow-up.svg`, `assets/assets/icons/search.svg` → `vendor/assets/assets/icons/`
-   - `base/src/dock/mod.rs` → `vendor/base/src/dock/`
+   - `crates/assets/assets/icons/arrow-up.svg`, `…/search.svg` → `vendor/assets/assets/icons/`
+   - `crates/base/src/dock/mod.rs` → `vendor/base/src/dock/`
    - `examples/fixtures/test.md` → 저장소 루트 `examples/fixtures/`
    - `themes/aurora.json` → 저장소 루트 `themes/`(**앱이 사용자 테마로 읽는 자리라 꼭 지운다**)
 3. 새 차이로 이 패치를 다시 만든다.
