@@ -31,6 +31,8 @@ pub struct PdfDocument {
     pub pages: Vec<PdfPage>,
     /// 첨부파일로 넣을 파일(동영상·오디오, ADR-0050). PDF 뷰어의 첨부 목록에서 열어 재생한다.
     pub attachments: Vec<PathBuf>,
+    /// 그림을 원본대로 넣을지 줄일지.
+    pub images: super::ImageOptions,
 }
 
 /// 한 페이지. 길이는 pt, 원점은 왼쪽 위.
@@ -183,7 +185,7 @@ pub fn render(document: &PdfDocument) -> Result<Vec<u8>, ExportError> {
                 } => {
                     let image = images
                         .entry(path.clone())
-                        .or_insert_with(|| load_image(path))
+                        .or_insert_with(|| load_image(path, &document.images))
                         .clone();
                     if let Some(image) = image {
                         draw_image(&mut surface, image, *x, *y, *width, *height, *cover);
@@ -843,9 +845,13 @@ fn krilla_paint(paint: &crate::extension::Paint) -> (krilla::paint::Paint, Norma
     }
 }
 
-/// 이미지 파일을 읽는다. PNG·JPEG·GIF·WebP는 그대로 넣고, 나머지는 PNG로 바꿔 넣는다.
-fn load_image(path: &Path) -> Option<Image> {
-    let data = std::fs::read(path).ok()?;
+/// 이미지 파일을 읽는다. 줄이기로 했으면 줄여 넣고(설정 → 내보내기), PNG·JPEG·GIF·WebP는 그대로 넣고,
+/// 나머지는 PNG로 바꿔 넣는다.
+fn load_image(path: &Path, options: &super::ImageOptions) -> Option<Image> {
+    let mut data = std::fs::read(path).ok()?;
+    if let Some((compressed, _)) = options.compress(&data) {
+        data = compressed;
+    }
     let direct = if data.starts_with(b"\x89PNG") {
         Image::from_png(Arc::new(data.clone()).into(), true).ok()
     } else if data.starts_with(&[0xFF, 0xD8]) {
@@ -1080,6 +1086,7 @@ mod tests {
         };
         let text = "가나 Abc 漢字";
         let document = PdfDocument {
+            images: Default::default(),
             title: "시험".into(),
             authors: vec!["지은이".into()],
             attachments: Vec::new(),
@@ -1125,6 +1132,7 @@ mod tests {
         std::fs::write(&video, b"not a movie").unwrap();
         std::fs::write(&audio, b"ID3 sound").unwrap();
         let document = PdfDocument {
+            images: Default::default(),
             title: "시험".into(),
             authors: Vec::new(),
             attachments: vec![video.clone(), audio.clone()],
@@ -1151,6 +1159,7 @@ mod tests {
     #[test]
     fn youtube_becomes_a_link_to_the_video() {
         let document = PdfDocument {
+            images: Default::default(),
             title: "시험".into(),
             authors: Vec::new(),
             attachments: Vec::new(),
@@ -1203,6 +1212,7 @@ mod tests {
             },
         ];
         let document = PdfDocument {
+            images: Default::default(),
             title: "그림".into(),
             authors: Vec::new(),
             attachments: Vec::new(),
@@ -1231,6 +1241,7 @@ mod tests {
             blurred.extend(shapes.iter().cloned());
         }
         let document = PdfDocument {
+            images: Default::default(),
             attachments: Vec::new(),
             pages: vec![PdfPage {
                 width: 200.,

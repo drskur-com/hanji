@@ -702,9 +702,10 @@ impl HanjiApp {
             .size_full()
             .child(self.render_library_panel(cx, pal))
             // 책 스타일 화면은 폼과 미리보기를 나란히 두려고 시트 목록 칸까지 쓴다.
-            .when(self.book_style.is_none() && self.sheet_list_visible, |this| {
-                this.child(self.render_sheet_column(cx, pal))
-            })
+            .when(
+                self.book_style.is_none() && self.sheet_list_visible,
+                |this| this.child(self.render_sheet_column(cx, pal)),
+            )
             .child(self.render_editor_column(cx, pal))
             .child(self.render_assistant_panel(cx, pal))
     }

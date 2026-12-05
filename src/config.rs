@@ -56,6 +56,12 @@ pub struct Config {
     pub dictation: DictationConfig,
     /// 앱을 시작할 때 새 버전을 확인할지. 없으면 확인한다.
     pub check_updates: Option<bool>,
+    /// 내보낼 때 그림(`original`·`compressed`). 없으면 원본 그대로.
+    pub export_image_mode: Option<String>,
+    /// 그림을 줄일 때 긴 변의 최대 픽셀. 없으면 2000.
+    pub export_image_max_px: Option<u32>,
+    /// 그림을 줄일 때 JPEG 품질. 없으면 85.
+    pub export_image_jpeg_quality: Option<u8>,
 }
 
 /// 녹음 중 요약 주기(분).

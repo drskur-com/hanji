@@ -27,6 +27,7 @@ pub(super) fn document(layout: &BookLayout, title: &str, authors: &[String]) -> 
         authors: authors.to_vec(),
         pages,
         attachments: layout.media.clone(),
+        images: crate::export::ImageOptions::load(),
     }
 }
 

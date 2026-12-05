@@ -69,6 +69,21 @@ struct Section {
     html_body: String,
 }
 
+/// 그림 파일의 내용과 확장자. 줄이기로 했으면(설정 → 내보내기) 줄인 바이트, 아니면 원본 파일.
+fn image_source(
+    path: PathBuf,
+    ext: String,
+    options: &super::ImageOptions,
+) -> (AssetSource, String) {
+    if options.compress
+        && let Ok(data) = std::fs::read(&path)
+        && let Some((compressed, ext)) = options.compress(&data)
+    {
+        return (AssetSource::Bytes(compressed), ext.to_string());
+    }
+    (AssetSource::File(path), ext)
+}
+
 /// EPUB 아카이브에 포함할 이미지 에셋.
 struct ImageAsset {
     id: String,
@@ -196,6 +211,7 @@ impl<'a> EpubBuilder<'a> {
             .and_then(|e| e.to_str())
             .unwrap_or("png")
             .to_ascii_lowercase();
+        let (source, ext) = image_source(path, ext, &self.project.images);
         let mime = mime_type_for_extension(&ext);
         self.image_counter += 1;
         let filename = format!("images/img_{:04}.{ext}", self.image_counter);
@@ -203,7 +219,7 @@ impl<'a> EpubBuilder<'a> {
         self.images.push(ImageAsset {
             id: format!("img_{}", self.image_counter),
             zip_path: filename.clone(),
-            source: AssetSource::File(path),
+            source,
             media_type: mime,
             is_cover: false,
         });
@@ -940,12 +956,13 @@ pub fn build<W: Write + Seek>(project: &ExportProject, writer: &mut W) -> Result
             .and_then(|e| e.to_str())
             .unwrap_or("jpg")
             .to_ascii_lowercase();
+        let (source, ext) = image_source(path, ext, &project.images);
         let mime = mime_type_for_extension(&ext);
         let zip_path = format!("images/cover.{ext}");
         builder.images.push(ImageAsset {
             id: "cover-image".to_string(),
             zip_path: zip_path.clone(),
-            source: AssetSource::File(path),
+            source,
             media_type: mime,
             is_cover: true,
         });
@@ -1720,6 +1737,7 @@ mod tests {
         styles.chapter.page_break = Some(true);
 
         let project = ExportProject {
+            images: Default::default(),
             root: Default::default(),
             name: "테스트 프로젝트".to_string(),
             dir: PathBuf::from("fake/project"),
@@ -1802,6 +1820,7 @@ mod tests {
     /// 원고 시트들로 ePub을 만들어 본문 XHTML 파일(이름, 내용)을 돌려준다.
     fn sections_of(sheets: &[(&str, bool)], styles: Styles) -> Vec<(String, String)> {
         let project = ExportProject {
+            images: Default::default(),
             root: Default::default(),
             name: "각주".to_string(),
             dir: PathBuf::from("fake/project"),
@@ -1904,6 +1923,7 @@ mod tests {
         styles.chapter.prefix = Some("제{n}장\n".to_string());
 
         let project = ExportProject {
+            images: Default::default(),
             root: Default::default(),
             name: "테스트".to_string(),
             dir: PathBuf::from("fake/project"),
@@ -1932,6 +1952,7 @@ mod tests {
     #[test]
     fn toc_flattens_title_break() {
         let project = ExportProject {
+            images: Default::default(),
             root: Default::default(),
             name: "테스트".to_string(),
             dir: PathBuf::from("fake/project"),
@@ -2046,6 +2067,7 @@ mod image_tests {
         .unwrap();
 
         let project = ExportProject {
+            images: Default::default(),
             root: root.clone(),
             name: "책".to_string(),
             dir: project_dir.clone(),

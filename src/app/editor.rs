@@ -438,15 +438,18 @@ impl HanjiApp {
             },
         )
         // 시트 목록을 가렸으면 다시 보기 버튼을 여기 둔다(책 스타일 화면은 시트 목록이 없다).
-        .when(self.book_style.is_none() && !self.sheet_list_visible, |this| {
-            this.child(tool_group(pal).child(
-                icon_button("show-sheet-list", icons::all_sheets(), true, pal).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.set_sheet_list_visible(true, cx);
-                    }),
-                ),
-            ))
-        })
+        .when(
+            self.book_style.is_none() && !self.sheet_list_visible,
+            |this| {
+                this.child(tool_group(pal).child(
+                    icon_button("show-sheet-list", icons::all_sheets(), true, pal).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.set_sheet_list_visible(true, cx);
+                        }),
+                    ),
+                ))
+            },
+        )
         .child(
             tool_group(pal)
                 .child(icon_button("nav-back", icons::back(), false, pal))

@@ -136,6 +136,8 @@ compile.save_sheet_failed: "Couldn't save the sheet: %{err}"
 compile.select_first: "Select a group or sheet to compile."
 compile.read_failed: "Couldn't read the manuscript to compile: %{err}"
 
+export.images.summary_original: "Images: original"
+export.images.summary_compressed: "Images: downsized (max %{px}px, JPEG quality %{quality})"
 export.error.io: "I/O error: %{err}"
 export.error.zip: "ZIP error: %{err}"
 export.error.project_not_found: "Project not found: %{path}"

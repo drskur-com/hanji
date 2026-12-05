@@ -1813,6 +1813,7 @@ return {
             "{svg}"
         );
         let document = crate::export::pdf::PdfDocument {
+            images: Default::default(),
             title: "그림".into(),
             authors: Vec::new(),
             attachments: Vec::new(),

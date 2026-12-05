@@ -900,6 +900,11 @@ impl<'a> DocBuilder<'a> {
             return Some(*index);
         }
         let data = std::fs::read(path).ok()?;
+        // 줄이기로 했으면 줄인 JPEG·PNG를 넣는다(설정 → 내보내기).
+        let data = match self.project.images.compress(&data) {
+            Some((compressed, _)) => compressed,
+            None => data,
+        };
         // Word가 바로 읽는 PNG·JPEG·GIF는 그대로, 나머지(WebP 등)는 PNG로 바꾼다.
         let (data, extension) = match crate::library::image_extension(&data) {
             Some("png") => (data, "png"),
@@ -1468,6 +1473,7 @@ mod tests {
         styles.chapter.page_break = Some(true);
         styles.part.placement = Some(Placement::Page);
         ExportProject {
+            images: Default::default(),
             root: Default::default(),
             name: "시험".into(),
             dir: std::env::temp_dir(),

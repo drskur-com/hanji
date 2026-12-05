@@ -72,6 +72,8 @@ pub struct CompileDialog {
     paper: Paper,
     /// PDF·DOCX에 차례를 넣는지(미리보기의 "목차 생성"과 같다).
     generate_toc: bool,
+    /// 그림 옵션(설정 → 내보내기). 열 때 읽어 요약으로 보인다.
+    images: crate::export::ImageOptions,
 }
 
 impl CompileDialog {
@@ -92,6 +94,7 @@ impl CompileDialog {
             format: CompileFormat::Epub,
             paper: Paper::Shinguk,
             generate_toc: false,
+            images: crate::export::ImageOptions::load(),
         }
     }
 
@@ -373,6 +376,17 @@ impl Render for CompileDialog {
             .when(
                 matches!(self.format, CompileFormat::Pdf | CompileFormat::Docx),
                 |this| this.child(self.render_pdf_options(cx, pal)),
+            )
+            .child(
+                // 그림 옵션(설정 → 내보내기)
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .child(Icon::new(icons::image()).size(px(14.0)))
+                    .child(self.images.summary()),
             )
     }
 }

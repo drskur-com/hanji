@@ -26,6 +26,7 @@ use crate::app::style::{PANEL_INSET, Palette, TOOLBAR_HEIGHT, window_drag_area};
 use crate::aws_profiles::{self, AwsProfile};
 use crate::config::{Config, DictationConfig};
 use crate::dictation::{self, ModelStore};
+use crate::export::ImageOptions;
 use crate::i18n::{self, Language};
 use crate::{icons, theme};
 
@@ -334,17 +335,25 @@ enum Page {
     General,
     Ai,
     Dictation,
+    Export,
     Shortcuts,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::General, Page::Ai, Page::Dictation, Page::Shortcuts];
+    const ALL: [Page; 5] = [
+        Page::General,
+        Page::Ai,
+        Page::Dictation,
+        Page::Export,
+        Page::Shortcuts,
+    ];
 
     fn id(self) -> &'static str {
         match self {
             Page::General => "general",
             Page::Ai => "ai",
             Page::Dictation => "dictation",
+            Page::Export => "export",
             Page::Shortcuts => "shortcuts",
         }
     }
@@ -354,6 +363,7 @@ impl Page {
             Page::General => t!("settings.page.general").into(),
             Page::Ai => t!("settings.page.ai").into(),
             Page::Dictation => t!("settings.page.dictation").into(),
+            Page::Export => t!("settings.page.export").into(),
             Page::Shortcuts => t!("settings.page.shortcuts").into(),
         }
     }
@@ -363,6 +373,7 @@ impl Page {
             Page::General => icons::settings(),
             Page::Ai => icons::ai_settings(),
             Page::Dictation => icons::dictation(),
+            Page::Export => icons::export(),
             Page::Shortcuts => icons::shortcuts(),
         }
     }
@@ -455,6 +466,65 @@ impl SearchableListItem for FontSizeItem {
     }
 }
 
+/// 숫자 선택지(내보내기 그림 크기·품질).
+#[derive(Clone)]
+struct NumberItem {
+    title: SharedString,
+    value: u32,
+}
+
+impl SearchableListItem for NumberItem {
+    type Value = u32;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().child(self.title.clone())
+    }
+
+    fn value(&self) -> &u32 {
+        &self.value
+    }
+}
+
+/// 고를 수 있는 긴 변 최대 픽셀.
+const EXPORT_MAX_PX: [u32; 8] = [800, 1000, 1200, 1600, 2000, 2500, 3000, 4000];
+/// 고를 수 있는 JPEG 품질.
+const EXPORT_JPEG_QUALITY: [u32; 7] = [60, 70, 75, 80, 85, 90, 95];
+
+/// 숫자 고르기. 지금 값이 목록에 없으면(`config.toml`에 직접 적은 값) 그 값도 넣는다.
+fn number_picker(
+    presets: &[u32],
+    current: u32,
+    title: impl Fn(u32) -> SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SelectState<SearchableVec<NumberItem>>> {
+    let mut values = presets.to_vec();
+    if !values.contains(&current) {
+        values.push(current);
+        values.sort_unstable();
+    }
+    let selected = values.iter().position(|value| *value == current);
+    let items: Vec<_> = values
+        .into_iter()
+        .map(|value| NumberItem {
+            title: title(value),
+            value,
+        })
+        .collect();
+    cx.new(|cx| {
+        SelectState::new(
+            SearchableVec::new(items),
+            selected.map(IndexPath::new),
+            window,
+            cx,
+        )
+    })
+}
+
 /// 이름만 있는 선택지(AI 제공자, AWS 프로필). 값이 `None`이면 "사용 안 함" 같은 비움 항목.
 #[derive(Clone)]
 struct ChoiceItem {
@@ -513,6 +583,10 @@ struct SettingsWindow {
     /// 모델 목록을 읽은 곳(`Backend::models_key`). 바뀌면 다시 읽는다.
     dictation_models_key: Option<String>,
     _dictation_model_lookup: Option<Task<()>>,
+    /// 내보내기 그림 옵션. 바꾸면 `config.toml`에 저장한다.
+    export_images: ImageOptions,
+    max_px_picker: Entity<SelectState<SearchableVec<NumberItem>>>,
+    jpeg_quality_picker: Entity<SelectState<SearchableVec<NumberItem>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -769,7 +843,43 @@ impl SettingsWindow {
             .searchable(true)
         });
 
+        let export_images = ImageOptions::from_config(&Config::load());
+        let max_px_picker = number_picker(
+            &EXPORT_MAX_PX,
+            export_images.max_px,
+            |value| format!("{value} px").into(),
+            window,
+            cx,
+        );
+        let jpeg_quality_picker = number_picker(
+            &EXPORT_JPEG_QUALITY,
+            u32::from(export_images.jpeg_quality),
+            |value| value.to_string().into(),
+            window,
+            cx,
+        );
+
         let subscriptions = vec![
+            cx.subscribe(
+                &max_px_picker,
+                |this, _, event: &SelectEvent<SearchableVec<NumberItem>>, cx| {
+                    let SelectEvent::Confirm(value) = event;
+                    if let Some(value) = value {
+                        this.export_images.max_px = *value;
+                        this.save_export(cx);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &jpeg_quality_picker,
+                |this, _, event: &SelectEvent<SearchableVec<NumberItem>>, cx| {
+                    let SelectEvent::Confirm(value) = event;
+                    if let Some(value) = value {
+                        this.export_images.jpeg_quality = (*value).min(100) as u8;
+                        this.save_export(cx);
+                    }
+                },
+            ),
             cx.observe(&model_store, |_, _, cx| cx.notify()),
             cx.subscribe(
                 &summary_language_picker,
@@ -919,6 +1029,9 @@ impl SettingsWindow {
         ];
 
         let mut this = Self {
+            export_images,
+            max_px_picker,
+            jpeg_quality_picker,
             page: Page::General,
             language,
             language_picker,
@@ -974,6 +1087,74 @@ impl SettingsWindow {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// 내보내기 그림 옵션을 저장한다(다음 내보내기부터).
+    fn save_export(&mut self, cx: &mut Context<Self>) {
+        let mut config = Config::load();
+        let images = self.export_images;
+        config.export_image_mode = Some(
+            if images.compress {
+                "compressed"
+            } else {
+                "original"
+            }
+            .to_string(),
+        );
+        config.export_image_max_px = Some(images.max_px);
+        config.export_image_jpeg_quality = Some(images.jpeg_quality);
+        if let Err(err) = config.save() {
+            eprintln!("설정 저장 실패: {err}");
+        }
+        cx.notify();
+    }
+
+    /// 내보내기: PDF·ePub·DOCX에 그림을 원본대로 넣을지 줄일지.
+    fn render_export(&self, cx: &mut Context<Self>, pal: Palette) -> impl IntoElement {
+        let compress = self.export_images.compress;
+        let hint = |text: SharedString| div().text_sm().text_color(pal.muted).child(text);
+        let field = |label: SharedString,
+                     select: Select<SearchableVec<NumberItem>>,
+                     hint_text: SharedString| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when(!compress, |this| this.opacity(0.5))
+                .child(label)
+                .child(select.large().focus_ring(false).disabled(!compress))
+                .child(hint(hint_text))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        Checkbox::new("export-compress-images")
+                            .label(t!("settings.export.compress").to_string())
+                            .checked(compress)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.export_images.compress = *checked;
+                                this.save_export(cx);
+                            })),
+                    )
+                    .child(hint(t!("settings.export.compress_hint").into())),
+            )
+            .child(field(
+                t!("settings.export.max_px").into(),
+                Select::new(&self.max_px_picker).menu_max_h(px(240.0)),
+                t!("settings.export.max_px_hint").into(),
+            ))
+            .child(field(
+                t!("settings.export.jpeg_quality").into(),
+                Select::new(&self.jpeg_quality_picker).menu_max_h(px(240.0)),
+                t!("settings.export.jpeg_quality_hint").into(),
+            ))
     }
 
     /// 받아쓰기 LLM 옵션을 저장한다(다음 녹음부터).
@@ -1886,6 +2067,7 @@ impl Render for SettingsWindow {
                 .child(self.render_dictation_input(cx, pal))
                 .child(self.render_dictation_ai(cx, pal))
                 .into_any_element(),
+            Page::Export => self.render_export(cx, pal).into_any_element(),
         };
 
         let body = div()

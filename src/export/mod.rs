@@ -70,6 +70,8 @@ pub struct ExportProject {
     pub book: BookMeta,
     pub styles: Styles,
     pub sheets: Vec<ExportSheet>,
+    /// 그림을 원본대로 넣을지 줄일지(설정 → 내보내기).
+    pub images: ImageOptions,
 }
 
 /// 내보내기에 들어가는 시트 하나.
@@ -113,6 +115,7 @@ pub fn load_project(project_dir: &Path) -> Result<ExportProject, ExportError> {
         book,
         styles,
         sheets,
+        images: ImageOptions::load(),
     })
 }
 
@@ -172,6 +175,7 @@ pub fn load_selection(root: &Path, selected: &[PathBuf]) -> Result<ExportProject
         },
         styles,
         sheets,
+        images: ImageOptions::load(),
     })
 }
 
@@ -227,5 +231,164 @@ fn selection_sheets(
                 glued: false,
             }],
         ))
+    }
+}
+
+/// 내보낼 때 그림을 어떻게 넣을지(설정 → 내보내기). PDF·ePub·DOCX가 같이 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageOptions {
+    /// 줄인다. 아니면 원본 그대로 넣는다.
+    pub compress: bool,
+    /// 줄일 때 긴 변의 최대 픽셀.
+    pub max_px: u32,
+    /// 줄일 때 JPEG 품질.
+    pub jpeg_quality: u8,
+}
+
+impl ImageOptions {
+    pub const DEFAULT_MAX_PX: u32 = 2000;
+    pub const DEFAULT_JPEG_QUALITY: u8 = 85;
+    pub const MAX_PX_RANGE: std::ops::RangeInclusive<u32> = 500..=8000;
+    pub const JPEG_QUALITY_RANGE: std::ops::RangeInclusive<u8> = 40..=100;
+
+    /// `config.toml` 값으로 만든다. 범위 밖 값은 기본값.
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self {
+            compress: config.export_image_mode.as_deref() == Some("compressed"),
+            max_px: config
+                .export_image_max_px
+                .filter(|px| Self::MAX_PX_RANGE.contains(px))
+                .unwrap_or(Self::DEFAULT_MAX_PX),
+            jpeg_quality: config
+                .export_image_jpeg_quality
+                .filter(|quality| Self::JPEG_QUALITY_RANGE.contains(quality))
+                .unwrap_or(Self::DEFAULT_JPEG_QUALITY),
+        }
+    }
+
+    /// 지금 `config.toml`의 값.
+    pub fn load() -> Self {
+        Self::from_config(&crate::config::Config::load())
+    }
+
+    /// 줄이기로 했으면 그림을 줄여 (바이트, 확장자 `jpg`·`png`)를 돌려준다.
+    ///
+    /// 원본 그대로 두면 `None`: 원본 모드, GIF(애니메이션)·SVG, 읽지 못하는 그림, 줄인 결과가 원본보다 클 때.
+    /// 긴 변이 `max_px`보다 크면 줄이고, 불투명하면 JPEG로, 투명한 데가 있으면 PNG로 다시 쓴다.
+    pub fn compress(&self, data: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+        if !self.compress {
+            return None;
+        }
+        if matches!(crate::library::image_extension(data), Some("gif" | "svg")) {
+            return None;
+        }
+        let mut decoded = image::load_from_memory(data).ok()?;
+        if decoded.width().max(decoded.height()) > self.max_px {
+            decoded = decoded.resize(
+                self.max_px,
+                self.max_px,
+                image::imageops::FilterType::Lanczos3,
+            );
+        }
+        let transparent = decoded.color().has_alpha()
+            && decoded.to_rgba8().pixels().any(|pixel| pixel.0[3] < 255);
+        let mut out = Vec::new();
+        let extension = if transparent {
+            decoded
+                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .ok()?;
+            "png"
+        } else {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, self.jpeg_quality)
+                .encode_image(&decoded.to_rgb8())
+                .ok()?;
+            "jpg"
+        };
+        (out.len() < data.len()).then_some((out, extension))
+    }
+
+    /// 컴파일 대화상자에 보일 한 줄 요약.
+    pub fn summary(&self) -> String {
+        if self.compress {
+            t!(
+                "export.images.summary_compressed",
+                px = self.max_px,
+                quality = self.jpeg_quality
+            )
+            .into_owned()
+        } else {
+            t!("export.images.summary_original").into_owned()
+        }
+    }
+}
+
+impl Default for ImageOptions {
+    fn default() -> Self {
+        Self {
+            compress: false,
+            max_px: Self::DEFAULT_MAX_PX,
+            jpeg_quality: Self::DEFAULT_JPEG_QUALITY,
+        }
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::ImageOptions;
+
+    fn png(width: u32, height: u32, alpha: u8) -> Vec<u8> {
+        let image = image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([
+                (x * 7 % 256) as u8,
+                (y * 13 % 256) as u8,
+                ((x ^ y) % 256) as u8,
+                alpha,
+            ])
+        });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    fn compressed() -> ImageOptions {
+        ImageOptions {
+            compress: true,
+            max_px: 500,
+            jpeg_quality: 80,
+        }
+    }
+
+    #[test]
+    fn original_mode_keeps_images() {
+        assert!(
+            ImageOptions::default()
+                .compress(&png(800, 600, 255))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn opaque_images_shrink_to_jpeg() {
+        let (data, ext) = compressed().compress(&png(1000, 600, 255)).unwrap();
+        assert_eq!(ext, "jpg");
+        assert_eq!(imagesize::blob_size(&data).unwrap().width, 500);
+    }
+
+    #[test]
+    fn transparent_images_stay_png() {
+        let (data, ext) = compressed().compress(&png(1000, 600, 128)).unwrap();
+        assert_eq!(ext, "png");
+        assert_eq!(imagesize::blob_size(&data).unwrap().height, 300);
+    }
+
+    #[test]
+    fn gifs_stay_original() {
+        let mut gif = Vec::new();
+        image::DynamicImage::new_rgb8(1200, 10)
+            .write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif)
+            .unwrap();
+        assert!(compressed().compress(&gif).is_none());
     }
 }
