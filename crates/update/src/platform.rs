@@ -264,6 +264,8 @@ mod imp {
     }
 
     /// 앱(`pid`)이 끝나기를 기다렸다가 MSI를 설치하고 결과를 남긴 뒤 앱을 다시 띄우는 PowerShell.
+    ///
+    /// msiexec 인자는 문자열 하나로 만들어 경로를 큰따옴표로 감싼다(`-f`로 넣어 따옴표가 섪이지 않는다).
     pub(super) fn install_script(
         pid: u32,
         msi: &Path,
@@ -275,8 +277,8 @@ mod imp {
             "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
              $code = 1603; \
              try {{ \
-               $p = Start-Process -FilePath msiexec.exe -Verb RunAs -Wait -PassThru \
-                 -ArgumentList @('/i', '\"' + {msi} + '\"', '/passive', '/norestart', '/l*v', '\"' + {log} + '\"'); \
+               $arguments = '/i \"{{0}}\" /passive /norestart /l*v \"{{1}}\"' -f {msi}, {log}; \
+               $p = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -Wait -PassThru -ArgumentList $arguments; \
                $code = $p.ExitCode \
              }} catch {{ $code = 1602 }}; \
              Set-Content -LiteralPath {result} -Value $code -ErrorAction SilentlyContinue; \
@@ -287,6 +289,34 @@ mod imp {
             result = quote(result),
             exe = quote(exe),
         )
+    }
+
+    /// `script`를 숨긴 PowerShell로 돌리는 명령.
+    ///
+    /// 스크립트는 `-EncodedCommand`(UTF-16LE base64)로 넘긴다. `-Command`로 넘기면 명령줄에서 이스케이프한
+    /// 큰따옴표(`\"`)를 Windows PowerShell이 다시 나눠 읽어, msiexec가 `" C:\…\Hanji.msi "`처럼 앞뒤에 빈칸이
+    /// 붙은 경로를 받는다. 그러면 상대 경로로 보고 앱 폴더 아래에서 찾다가 패키지를 열지 못한다(1619).
+    pub(super) fn powershell(script: &str) -> Command {
+        use base64::Engine as _;
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+        let mut command = Command::new("powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+            ])
+            .arg(encoded)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
     }
 
     pub(crate) fn install(installation: &Installation, msi: &Path) -> Result<(), Error> {
@@ -304,20 +334,7 @@ mod imp {
             &result,
             &installation.exe,
         );
-        Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-            ])
-            .arg(script)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        powershell(&script).spawn()?;
         Ok(())
     }
 
@@ -376,35 +393,52 @@ mod imp {
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
-    use super::imp::install_script;
+    use super::imp::{install_script, powershell};
     use std::path::Path;
-    use std::process::Command;
 
+    /// 설치 스크립트를 실제로 숨긴 PowerShell로 돌려, msiexec 자리의 기록기가 받은 인자를 본다.
+    /// 권한 상승(UAC)은 띄우지 않는다.
     #[test]
-    fn the_install_script_parses() {
-        let script = install_script(
-            1234,
-            Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\hanji-update\Hanji-1.2.3-x64.msi"),
-            Path::new(r"C:\Temp\hanji-update\install.log"),
-            Path::new(r"C:\Temp\hanji-update\install-result.txt"),
-            Path::new(r"C:\Program Files\Hanji\Hanji.exe"),
+    fn msiexec_gets_the_package_path_intact() {
+        let dir = std::env::temp_dir().join(format!("hanji update O'Brien {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let msi = dir.join("Hanji-1.2.3-x64.msi");
+        let log = dir.join("install.log");
+        let result = dir.join("install-result.txt");
+        let args = dir.join("args.txt");
+        let relaunched = dir.join("relaunched.txt");
+        let recorder = dir.join("msiexec.cmd");
+        std::fs::write(&msi, b"").unwrap();
+        std::fs::write(
+            &recorder,
+            format!("@echo off\r\n>\"{}\" echo %*\r\nexit /b 0\r\n", args.display()),
+        )
+        .unwrap();
+        let exe = Path::new(r"C:\Program Files\Hanji\Hanji.exe");
+        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "''"));
+        let script = install_script(0, &msi, &log, &result, exe);
+        assert!(script.contains("'msiexec.exe' -Verb RunAs"), "{script}");
+        let script = script
+            .replace("'msiexec.exe' -Verb RunAs", &quote(&recorder))
+            .replace(
+                &format!("Start-Process -FilePath {}", quote(exe)),
+                &format!("Set-Content -LiteralPath {} -Value ok", quote(&relaunched)),
+            );
+        let status = powershell(&script).status().unwrap();
+        assert!(status.success());
+
+        let received = std::fs::read_to_string(&args).unwrap();
+        assert_eq!(
+            received.trim(),
+            format!(
+                "/i \"{}\" /passive /norestart /l*v \"{}\"",
+                msi.display(),
+                log.display()
+            )
         );
-        assert!(script.contains("-Verb RunAs"), "{script}");
-        assert!(script.contains("'/l*v'"), "{script}");
-        // PowerShell의 구문 분석기로 읽어 오류가 없는지 본다(실행하지 않는다).
-        let check = format!(
-            "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); \
-             if ($e.Count) {{ $e | ForEach-Object {{ $_.Message }}; exit 1 }}",
-            format!("'{}'", script.replace('\'', "''"))
-        );
-        let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &check])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{script}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        assert_eq!(std::fs::read_to_string(&result).unwrap().trim(), "0");
+        assert!(!msi.exists(), "the installed package is removed");
+        assert!(relaunched.exists(), "the app is started again");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

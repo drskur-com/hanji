@@ -292,7 +292,24 @@ pub fn download(asset: &Asset, progress: &Progress) -> Result<PathBuf, Error> {
         return Err(Error::Network("Download was incomplete.".into()));
     }
     std::fs::rename(&partial, &path)?;
+    remove_other_downloads(&dir, &asset.name);
     Ok(path)
+}
+
+/// 내려받은 예전 설치 파일(설치에 실패해 남은 것 포함)을 지운다. 하나가 수십 MB다.
+fn remove_other_downloads(dir: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let installer = [".msi", ".dmg", ".part"]
+            .iter()
+            .any(|ext| name.to_ascii_lowercase().ends_with(ext));
+        if name != keep && name.starts_with("Hanji-") && installer {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// 내려받은 설치 파일로 지금 설치를 바꾼다.
