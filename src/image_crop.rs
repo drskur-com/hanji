@@ -8,6 +8,7 @@
 //! 2. 종이 색(가장 흔한 색)과 다른 픽셀을 내용으로 보고, 가까운 획을 이어 덩어리로 묶는다.
 //! 3. 글 한 줄 높이의 덩어리(OCR이 놓친 글), 가는 선(괘선·쪽 테두리), 잡티를 버리고 가장 큰 덩어리를 고른다.
 //!    그 가까이의 다른 덩어리는 같은 삽화의 조각으로 보고 합친다.
+//! 4. 줄인 이미지에서 찾은 자리 안팎을 원본 해상도로 다시 보고, 내용이 있는 행·열까지 딱 맞게 줄인다.
 
 use image::{DynamicImage, GenericImageView as _, RgbImage};
 use std::path::Path;
@@ -177,20 +178,93 @@ fn find_illustration(
     let ocr = shrink(&region, OCR_SIDE).into_rgb8();
     let text = text_boxes(&ocr);
     let detect = shrink(&region, DETECT_SIDE).into_rgb8();
-    let found = detect_illustration(&detect, &text)?;
-    // 줄인 좌표를 원본 범위 좌표로 되돌린다(바깥쪽으로 반올림).
+    let (found, paper) = detect_illustration(&detect, &text)?;
+    // 줄인 좌표를 원본 범위 좌표로 되돌린다. 줄이면서 흐려진 가장자리만큼 넓혀 두고, 아래에서 원본으로 다시 줄인다.
     let sx = f64::from(range.width) / f64::from(detect.width());
     let sy = f64::from(range.height) / f64::from(detect.height());
-    let left = (f64::from(found.x) * sx).floor() as u32;
-    let top = (f64::from(found.y) * sy).floor() as u32;
-    let right = ((f64::from(found.right()) * sx).ceil() as u32).min(range.width);
-    let bottom = ((f64::from(found.bottom()) * sy).ceil() as u32).min(range.height);
-    Some(CropRect::new(
-        range.x + left,
-        range.y + top,
+    let slack = 2.0;
+    let left = ((f64::from(found.x) - slack) * sx).floor().max(0.0) as u32;
+    let top = ((f64::from(found.y) - slack) * sy).floor().max(0.0) as u32;
+    let right = (((f64::from(found.right()) + slack) * sx).ceil() as u32).min(range.width);
+    let bottom = (((f64::from(found.bottom()) + slack) * sy).ceil() as u32).min(range.height);
+    let coarse = CropRect::new(
+        left,
+        top,
         right.saturating_sub(left).max(1),
         bottom.saturating_sub(top).max(1),
+    );
+    let fitted = fit_to_ink(&region, coarse, paper, &text).unwrap_or(coarse);
+    Some(CropRect::new(
+        range.x + fitted.x,
+        range.y + fitted.y,
+        fitted.width,
+        fitted.height,
     ))
+}
+
+/// 자리 맞춘 뒤 남길 여백(원본 px). 안티에일리어싱된 옷은 가장자리가 잘리지 않을 만큼.
+const FIT_PADDING: u32 = 2;
+
+/// `region`의 `coarse` 안에서 글자 줄(`text`)을 뺀 내용 픽셀이 있는 행·열까지 줄인다(원본 해상도).
+/// 행·열에 내용 픽셀이 조금뿐이면(잡티) 빈 것으로 본다. 내용이 없으면 `None`.
+fn fit_to_ink(
+    region: &DynamicImage,
+    coarse: CropRect,
+    paper: [u8; 3],
+    text: &[TextBox],
+) -> Option<CropRect> {
+    let window = region
+        .crop_imm(coarse.x, coarse.y, coarse.width, coarse.height)
+        .into_rgb8();
+    let (w, h) = (coarse.width as usize, coarse.height as usize);
+    let mut ink: Vec<bool> = window
+        .pixels()
+        .map(|pixel| (0..3).any(|c| pixel.0[c].abs_diff(paper[c]) > INK_THRESHOLD))
+        .collect();
+    for b in text {
+        let (left, top, right, bottom) = text_rect(b, region.width(), region.height());
+        let left = left.saturating_sub(coarse.x as usize).min(w);
+        let right = right.saturating_sub(coarse.x as usize).min(w);
+        let top = top.saturating_sub(coarse.y as usize);
+        let bottom = bottom.saturating_sub(coarse.y as usize).min(h);
+        for y in top..bottom {
+            ink[y * w + left..y * w + right.max(left)].fill(false);
+        }
+    }
+    let mut rows = vec![0u32; h];
+    let mut cols = vec![0u32; w];
+    for y in 0..h {
+        for x in 0..w {
+            if ink[y * w + x] {
+                rows[y] += 1;
+                cols[x] += 1;
+            }
+        }
+    }
+    // 흰어진 잡티 몇 점은 내용으로 치지 않는다(행·열 길이의 1% 미만). 가는 테두리 선은 한 행에 많이 찍히므로 남는다.
+    let row_min = (w as u32 / 100).max(3);
+    let col_min = (h as u32 / 100).max(3);
+    let first = |counts: &[u32], min: u32| counts.iter().position(|&n| n >= min);
+    let last = |counts: &[u32], min: u32| counts.iter().rposition(|&n| n >= min);
+    let (top, bottom) = (first(&rows, row_min)?, last(&rows, row_min)?);
+    let (left, right) = (first(&cols, col_min)?, last(&cols, col_min)?);
+    let left = (coarse.x + left as u32).saturating_sub(FIT_PADDING);
+    let top = (coarse.y + top as u32).saturating_sub(FIT_PADDING);
+    let right = (coarse.x + right as u32 + 1 + FIT_PADDING).min(region.width());
+    let bottom = (coarse.y + bottom as u32 + 1 + FIT_PADDING).min(region.height());
+    Some(CropRect::new(left, top, right - left, bottom - top))
+}
+
+/// 글자 줄을 지울 자리(`width × height` 이미지의 px, 왼·위·오른·아래). 획 끝·밑줄이 남지 않게
+/// 줄 높이의 20%만큼 위아래로, 그 절반만큼 양옆으로 넓힌다.
+fn text_rect(b: &TextBox, width: u32, height: u32) -> (usize, usize, usize, usize) {
+    let (width, height) = (f64::from(width), f64::from(height));
+    let margin = b.height * height * 0.2;
+    let left = (b.left * width - margin * 0.5).floor().max(0.0) as usize;
+    let top = (b.top * height - margin).floor().max(0.0) as usize;
+    let right = ((b.left + b.width) * width + margin * 0.5).ceil().max(0.0) as usize;
+    let bottom = ((b.top + b.height) * height + margin).ceil().max(0.0) as usize;
+    (left, top, right, bottom)
 }
 
 /// 긴 변이 `side`보다 크면 줄인다.
@@ -252,8 +326,9 @@ impl Blob {
     }
 }
 
-/// `image`에서 글자(`text`, 비율 좌표)를 뺀 가장 큰 그림 덩어리의 자리. 없으면 `None`.
-fn detect_illustration(image: &RgbImage, text: &[TextBox]) -> Option<CropRect> {
+/// `image`에서 글자(`text`, 비율 좌표)를 뺀 가장 큰 그림 덩어리의 자리(여백 없이)와 종이 색.
+/// 없으면 `None`.
+fn detect_illustration(image: &RgbImage, text: &[TextBox]) -> Option<(CropRect, [u8; 3])> {
     let (width, height) = image.dimensions();
     if width < 4 || height < 4 {
         return None;
@@ -276,15 +351,10 @@ fn detect_illustration(image: &RgbImage, text: &[TextBox]) -> Option<CropRect> {
     };
     // 글자 줄을 조금 넓혀 지운다(획 끝·밑줄이 남지 않게).
     for b in text {
-        let margin = b.height * 0.2;
-        let left = ((b.left * f64::from(width)) - margin * 0.5)
-            .floor()
-            .max(0.0) as usize;
-        let top = ((b.top * f64::from(height)) - margin).floor().max(0.0) as usize;
-        let right = (((b.left + b.width) * f64::from(width)) + margin * 0.5).ceil() as usize;
-        let bottom = (((b.top + b.height) * f64::from(height)) + margin).ceil() as usize;
+        let (left, top, right, bottom) = text_rect(b, width, height);
+        let (left, right) = (left.min(w), right.min(w));
         for y in top..bottom.min(h) {
-            ink[y * w + left.min(w)..y * w + right.min(w)].fill(false);
+            ink[y * w + left..y * w + right.max(left)].fill(false);
         }
     }
 
@@ -327,12 +397,13 @@ fn detect_illustration(image: &RgbImage, text: &[TextBox]) -> Option<CropRect> {
         }
     }
 
-    let pad = (t * 0.3).ceil() as u32;
-    let left = found.left.saturating_sub(pad);
-    let top = found.top.saturating_sub(pad);
-    let right = (found.right + pad).min(width);
-    let bottom = (found.bottom + pad).min(height);
-    Some(CropRect::new(left, top, right - left, bottom - top))
+    let rect = CropRect::new(
+        found.left,
+        found.top,
+        found.width().max(1),
+        found.height().max(1),
+    );
+    Some((rect, paper))
 }
 
 /// 종이 색: 가장 흔한 색(채널마다 16단계로 나눈 칸)의 평균.
@@ -537,7 +608,24 @@ mod tests {
         let (image, lines, figure) = page();
         let image = DynamicImage::ImageRgb8(image);
         let found = find_illustration(&image, None, |_| lines.clone()).unwrap();
-        assert!(close(found, figure, 8), "{found:?} vs {figure:?}");
+        assert!(close(found, figure, 3), "{found:?} vs {figure:?}");
+    }
+
+    #[test]
+    fn fits_tightly_on_a_large_image() {
+        // 네 배로 키운 쪽: 줄인 이미지에서 찾고 원본 해상도로 다시 맞춘다.
+        let (image, lines, figure) = page();
+        let image =
+            image::imageops::resize(&image, 2400, 3200, image::imageops::FilterType::Nearest);
+        let figure = CropRect::new(
+            figure.x * 4,
+            figure.y * 4,
+            figure.width * 4,
+            figure.height * 4,
+        );
+        let image = DynamicImage::ImageRgb8(image);
+        let found = find_illustration(&image, None, |_| lines.clone()).unwrap();
+        assert!(close(found, figure, 3), "{found:?} vs {figure:?}");
     }
 
     #[test]
@@ -545,7 +633,7 @@ mod tests {
         let (image, _, figure) = page();
         let image = DynamicImage::ImageRgb8(image);
         let found = find_illustration(&image, None, |_| Vec::new()).unwrap();
-        assert!(close(found, figure, 8), "{found:?} vs {figure:?}");
+        assert!(close(found, figure, 3), "{found:?} vs {figure:?}");
     }
 
     #[test]
@@ -572,7 +660,7 @@ mod tests {
                 .collect()
         })
         .unwrap();
-        assert!(close(found, figure, 8), "{found:?} vs {figure:?}");
+        assert!(close(found, figure, 3), "{found:?} vs {figure:?}");
     }
 
     #[test]
