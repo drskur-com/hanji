@@ -646,7 +646,7 @@ impl Render for InsertOcrForm {
 ///
 /// `image` 크레이트로 풀고(사진의 EXIF 방향을 따른다), 풀지 못하는 형식(HEIC 등)은 QuickLook 썸네일로 연다.
 fn image_for_ai(path: &Path) -> Option<(Vec<u8>, bool)> {
-    let decoded = decode_oriented(path)
+    let decoded = crate::image_crop::decode_oriented(path)
         .or_else(|| image::load_from_memory(&crate::thumbnail::png(path, AI_IMAGE_SIDE)?).ok())?;
     let decoded = if decoded.width().max(decoded.height()) > AI_IMAGE_SIDE {
         decoded.resize(
@@ -669,23 +669,6 @@ fn image_for_ai(path: &Path) -> Option<(Vec<u8>, bool)> {
         .encode_image(&decoded.into_rgb8())
         .ok()?;
     Some((jpeg, true))
-}
-
-/// 이미지를 풀어 EXIF 방향대로 돌린다.
-fn decode_oriented(path: &Path) -> Option<image::DynamicImage> {
-    use image::ImageDecoder as _;
-    let mut decoder = image::ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?
-        .into_decoder()
-        .ok()?;
-    let orientation = decoder.orientation().ok();
-    let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
-    if let Some(orientation) = orientation {
-        decoded.apply_orientation(orientation);
-    }
-    Some(decoded)
 }
 
 impl HanjiApp {

@@ -95,6 +95,26 @@ pub fn image() -> IconName {
     IconName::Image
 }
 
+/// 이미지 자르기(이미지 삽입 대화상자).
+pub fn crop() -> IconName {
+    IconName::Crop
+}
+
+/// 매직 크롭: 삽화 자리를 찾아 자를 영역으로.
+pub fn magic_crop() -> IconName {
+    IconName::WandSparkles
+}
+
+/// 매직 크롭의 인식 범위.
+pub fn crop_range() -> IconName {
+    IconName::ScanSearch
+}
+
+/// 처음으로 되돌리기(자르기 초기화).
+pub fn reset() -> IconName {
+    IconName::RotateCcw
+}
+
 /// 동영상(삽입 대화상자·에디터 안내).
 pub fn video() -> IconName {
     IconName::Video

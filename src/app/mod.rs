@@ -21,6 +21,7 @@ mod extension_commands;
 mod extension_painter;
 mod file_view;
 mod gif_player;
+mod image_crop;
 mod import_project;
 mod insert_extension;
 mod insert_footnote;

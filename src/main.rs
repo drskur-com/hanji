@@ -26,6 +26,7 @@ mod extension;
 mod gif;
 mod i18n;
 mod icons;
+mod image_crop;
 mod library;
 mod markdown;
 mod media;

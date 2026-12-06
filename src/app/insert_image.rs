@@ -12,6 +12,9 @@
 //! 동영상·오디오(ADR-0050)도 같은 대화상자로 넣는다. 문법은 이미지와 같고 확장자로 가른다. 웹 주소 탭은
 //! 없고(파일로 넣어야 내보내기에 들어간다), 오디오는 크기·한 페이지 가득을 쓰지 않는다. 동영상의 URL 탭은
 //! YouTube 주소만 받아 그대로 적는다(썸네일 카드, ADR-0051).
+//!
+//! 첨부파일 그룹이 있는 시트에서는 고른 이미지(파일·첨부파일 탭)를 잘라 넣을 수 있다(ADR-0059). 자른 영역은
+//! 드래그나 매직 크롭(삽화 자리 찾기)으로 정하고, 넣을 때 잘라 새 첨부파일로 쓴다. 원본은 그대로 둔다.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -27,10 +30,13 @@ use gpui_kit::gpui::*;
 use std::cell::Cell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::HanjiApp;
+use super::image_crop::{CropEvent, ImageCropper};
 use super::new_project::form_row;
 use super::style::*;
+use crate::image_crop::{self, CropRect};
 use crate::markdown::{ImageAlign, ImageOptions};
 use crate::media::{self, MediaKind};
 use crate::{InsertAudio, InsertImage, InsertVideo, icons, library, markdown};
@@ -64,8 +70,10 @@ enum ImageSource {
     File(PathBuf),
     Url(String),
     Existing(String),
-    /// 웹에서 내려받은 이미지(바이트, 확장자). 첨부파일 그룹에 쓴다.
-    Downloaded(Vec<u8>, &'static str),
+    /// 바이트로 가진 이미지(바이트, 확장자): 웹에서 내려받았거나 잘랐다. 첨부파일 그룹에 새로 쓴다.
+    Bytes(Vec<u8>, &'static str),
+    /// 자를 이미지(원본 파일, 방향대로 푼 이미지, 영역). 넣기 전에 잘라 [`ImageSource::Bytes`]로 바꾼다.
+    Cropped(PathBuf, Arc<image::DynamicImage>, CropRect),
 }
 
 /// 내려받을 이미지 크기 한도.
@@ -134,9 +142,15 @@ struct InsertImageForm {
     align: ImageAlign,
     full_page: bool,
     caption: Entity<InputState>,
-    /// 웹 이미지를 내려받는 중. 끝나면 넣고 대화상자를 닫는다.
+    /// 웹 이미지를 내려받거나 고른 이미지를 자르는 중. 끝나면 넣고 대화상자를 닫는다.
     download: Option<Task<()>>,
     download_error: Option<SharedString>,
+    /// 고른 이미지의 자르기(ADR-0059). 다른 이미지를 고르면 쓰지 않는다.
+    cropper: Option<Entity<ImageCropper>>,
+    /// 자르기 화면을 보이는 중.
+    cropping: bool,
+    crop_error: Option<SharedString>,
+    _crop_subscription: Option<Subscription>,
     app: WeakEntity<HanjiApp>,
     _subscriptions: Vec<Subscription>,
 }
@@ -244,6 +258,10 @@ impl InsertImageForm {
             caption,
             download: None,
             download_error: None,
+            cropper: None,
+            cropping: false,
+            crop_error: None,
+            _crop_subscription: None,
             app,
             _subscriptions: subscriptions,
         }
@@ -258,8 +276,11 @@ impl InsertImageForm {
         }
     }
 
-    /// 고른 이미지(동영상)의 원본 크기(px). URL·오디오이거나 읽지 못하면 `None`.
-    fn natural_size(&self) -> Option<(u32, u32)> {
+    /// 고른 이미지(동영상)의 원본 크기(px). 잘랐으면 잘린 크기. URL·오디오이거나 읽지 못하면 `None`.
+    fn natural_size(&self, cx: &App) -> Option<(u32, u32)> {
+        if let Some(rect) = self.active_crop(cx) {
+            return Some((rect.width, rect.height));
+        }
         match self.kind {
             Some(MediaKind::Video) => {
                 let info = media::video_info(self.local_path()?)?;
@@ -288,7 +309,7 @@ impl InsertImageForm {
         if !self.keep_ratio {
             return;
         }
-        let Some((width, height)) = self.natural_size() else {
+        let Some((width, height)) = self.natural_size(cx) else {
             return;
         };
         let value = match size_value(changed, cx) {
@@ -355,6 +376,7 @@ impl InsertImageForm {
                 self.file = Some(path.clone());
                 self.file_modified = library::modified_nanos(path);
                 self.file_error = None;
+                self.forget_crop(cx);
                 self.refit_size(window, cx);
             }
             None => {
@@ -366,6 +388,16 @@ impl InsertImageForm {
 
     /// 지금 탭에서 고른 이미지. 아직 없으면 `None`.
     fn image(&self, cx: &App) -> Option<ImageSource> {
+        if let Some(cropper) = self.active_cropper(cx) {
+            let cropper = cropper.read(cx);
+            if let (Some(rect), Some(image)) = (cropper.crop(), cropper.image()) {
+                return Some(ImageSource::Cropped(
+                    cropper.path().to_path_buf(),
+                    image,
+                    rect,
+                ));
+            }
+        }
         if let Some(edit) = &self.edit {
             let unchanged = self.source == edit.source
                 && match self.source {
@@ -402,6 +434,10 @@ impl InsertImageForm {
         let Some(image) = self.image(cx) else {
             return;
         };
+        if let ImageSource::Cropped(path, image, rect) = image {
+            self.start_crop(path, image, rect, window, cx);
+            return;
+        }
         // 첨부파일 그룹이 있는 시트의 웹 이미지는 먼저 내려받는다(이미 넣은 웹 이미지를 고쳐 저장할 때도).
         let attachable = self.tabs.contains(&Source::Attachment);
         let web = match &image {
@@ -455,9 +491,117 @@ impl InsertImageForm {
                 form.download = None;
                 match result {
                     Ok((bytes, extension)) => {
-                        form.insert(ImageSource::Downloaded(bytes, extension), window, cx)
+                        form.insert(ImageSource::Bytes(bytes, extension), window, cx)
                     }
                     Err(err) => form.download_error = Some(err.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// 고른 이미지를 잘라 넣을 수 있는지. 잘라서 새 첨부파일로 쓰므로 첨부파일 그룹이 있는 시트의 이미지만
+    /// 된다(GIF·SVG 빼고).
+    fn can_crop(&self) -> bool {
+        self.kind.is_none()
+            && self.tabs.contains(&Source::Attachment)
+            && self
+                .local_path()
+                .is_some_and(|path| image_crop::is_croppable(path))
+    }
+
+    /// 지금 고른 이미지의 자르기. 다른 이미지의 것이면 `None`.
+    fn active_cropper(&self, cx: &App) -> Option<&Entity<ImageCropper>> {
+        if !self.can_crop() {
+            return None;
+        }
+        let path = self.local_path()?;
+        self.cropper
+            .as_ref()
+            .filter(|cropper| cropper.read(cx).path() == path)
+    }
+
+    /// 지금 고른 이미지에 정한 자를 영역.
+    fn active_crop(&self, cx: &App) -> Option<CropRect> {
+        self.active_cropper(cx)?.read(cx).crop()
+    }
+
+    /// 다른 이미지를 골랐으면 앞 이미지의 자르기(푼 이미지)를 버린다.
+    fn forget_crop(&mut self, cx: &App) {
+        self.crop_error = None;
+        let current = self.local_path();
+        let stale = self
+            .cropper
+            .as_ref()
+            .is_some_and(|cropper| Some(cropper.read(cx).path()) != current.map(PathBuf::as_path));
+        if stale {
+            self.cropper = None;
+            self._crop_subscription = None;
+            self.cropping = false;
+        }
+    }
+
+    /// 자르기 화면을 연다. 이 이미지를 처음 자르면 풀어 연다.
+    fn open_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_crop() {
+            return;
+        }
+        let Some(path) = self.local_path().cloned() else {
+            return;
+        };
+        if self.active_cropper(cx).is_none() {
+            let cropper = cx.new(|cx| ImageCropper::new(path, cx));
+            self._crop_subscription = Some(cx.subscribe_in(
+                &cropper,
+                window,
+                |this, _, event: &CropEvent, window, cx| {
+                    match event {
+                        CropEvent::Changed => this.refit_size(window, cx),
+                        CropEvent::Done => this.cropping = false,
+                    }
+                    cx.notify();
+                },
+            ));
+            self.cropper = Some(cropper);
+        }
+        self.crop_error = None;
+        self.cropping = true;
+        cx.notify();
+    }
+
+    /// 자른 영역을 없앤다(원본 그대로 넣는다).
+    fn remove_crop(&mut self, cx: &mut Context<Self>) {
+        if let Some(cropper) = self.active_cropper(cx).cloned() {
+            cropper.update(cx, |cropper, cx| cropper.clear(cx));
+        }
+    }
+
+    /// 고른 영역을 백그라운드에서 잘라 새 첨부파일로 넣는다. 실패하면 대화상자에 알리고 열어 둔다.
+    fn start_crop(
+        &mut self,
+        path: PathBuf,
+        image: Arc<image::DynamicImage>,
+        rect: CropRect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.crop_error = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { image_crop::crop_bytes(&image, rect, &path) });
+        self.download = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |form, window, cx| {
+                form.download = None;
+                match result {
+                    Ok((bytes, extension)) => {
+                        form.insert(ImageSource::Bytes(bytes, extension), window, cx)
+                    }
+                    Err(err) => {
+                        form.crop_error = Some(t!("insert.image.crop_failed", err = err).into())
+                    }
                 }
                 cx.notify();
             })
@@ -470,6 +614,10 @@ impl InsertImageForm {
 impl InsertImageForm {
     /// 파일 탭: 책 정보의 표지 칸처럼 끌어다 놓거나 눌러서 고른다. 고르면 미리 보여 준다.
     fn render_file(&self, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // 잘랐으면 잘린 모습을 보인다.
+        let cropped = self
+            .active_cropper(cx)
+            .and_then(|cropper| cropper.read(cx).cropped_preview());
         let zone = Button::new("insert-image-drop")
             .ghost()
             .w_full()
@@ -486,8 +634,8 @@ impl InsertImageForm {
                 this.use_file(paths.paths(), window, cx)
             }))
             .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx)))
-            .map(|this| match &self.file {
-                Some(path) if self.kind == Some(MediaKind::Audio) => this.child(
+            .map(|this| match (&self.file, cropped) {
+                (Some(path), _) if self.kind == Some(MediaKind::Audio) => this.child(
                     div()
                         .flex()
                         .flex_col()
@@ -502,7 +650,8 @@ impl InsertImageForm {
                                 .unwrap_or_default(),
                         ),
                 ),
-                Some(path) => this.child(
+                (Some(_), Some(preview)) => this.child(preview),
+                (Some(path), None) => this.child(
                     img(crate::thumbnail::source(
                         path.clone(),
                         self.file_modified,
@@ -516,7 +665,7 @@ impl InsertImageForm {
                             .into_any_element()
                     }),
                 ),
-                None => this.child(
+                (None, _) => this.child(
                     div()
                         .flex()
                         .flex_col()
@@ -536,7 +685,7 @@ impl InsertImageForm {
                     .child(error.clone())
                     .into_any_element(),
             ),
-            (None, Some(path)) => Some(self.image_status(path, pal)),
+            (None, Some(path)) => Some(self.image_status(path, pal, cx)),
             (None, None) => None,
         };
         div()
@@ -548,20 +697,64 @@ impl InsertImageForm {
             .into_any_element()
     }
 
-    /// 고른 이미지의 파일 이름과 원본 크기.
-    fn image_status(&self, path: &Path, pal: Palette) -> AnyElement {
+    /// 고른 이미지의 파일 이름과 원본(잘랐으면 잘린) 크기. 자를 수 있으면 자르기 버튼을 둔다.
+    fn image_status(&self, path: &Path, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        div()
+        let cropped = self.active_crop(cx).is_some();
+        let busy = self.download.is_some();
+        let line = div()
             .flex()
+            .items_center()
             .gap_2()
             .text_xs()
             .text_color(pal.muted)
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .when_some(self.natural_size(), |this, (width, height)| {
-                this.child(format!("{width} × {height}"))
+            .when_some(self.natural_size(cx), |this, (width, height)| {
+                this.child(if cropped {
+                    format!("{} · {width} × {height}", t!("insert.image.cropped"))
+                } else {
+                    format!("{width} × {height}")
+                })
+            })
+            .when(self.can_crop(), |this| {
+                this.child(
+                    Button::new("insert-image-crop")
+                        .xsmall()
+                        .ghost()
+                        .icon(icons::crop())
+                        .label(t!("insert.image.crop"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_crop(window, cx))),
+                )
+                .when(cropped, |this| {
+                    this.child(
+                        Button::new("insert-image-crop-cancel")
+                            .xsmall()
+                            .ghost()
+                            .icon(icons::close())
+                            .tooltip(t!("insert.image.crop_cancel"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.remove_crop(cx))),
+                    )
+                })
+            });
+        let note: Option<(SharedString, Hsla)> = if let Some(error) = &self.crop_error {
+            Some((error.clone(), pal.danger))
+        } else if busy && cropped {
+            Some((t!("insert.image.cropping").into(), pal.muted))
+        } else {
+            None
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(line)
+            .when_some(note, |this, (note, color)| {
+                this.child(div().text_xs().text_color(color).child(note))
             })
             .into_any_element()
     }
@@ -589,6 +782,10 @@ impl InsertImageForm {
                 .into_any_element();
         }
         let fallback_kind = self.kind;
+        let status = self
+            .attachment
+            .as_ref()
+            .map(|path| self.image_status(path, pal, cx));
         let thumbnails = self.attachments.iter().enumerate().map(|(ix, file)| {
             let selected = self.attachment.as_ref() == Some(&file.path);
             let picked = file.path.clone();
@@ -608,6 +805,7 @@ impl InsertImageForm {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.attachment = Some(picked.clone());
+                    this.forget_crop(cx);
                     this.refit_size(window, cx);
                     cx.notify();
                     if event.click_count() >= 2 {
@@ -633,10 +831,6 @@ impl InsertImageForm {
                     }),
                 )
         });
-        let status = self
-            .attachment
-            .as_ref()
-            .map(|path| self.image_status(path, pal));
         div()
             .flex()
             .flex_col()
@@ -664,7 +858,7 @@ impl InsertImageForm {
                     .suffix(div().text_xs().text_color(pal.muted).child("px")),
             )
         };
-        let can_keep = !disabled && self.natural_size().is_some();
+        let can_keep = !disabled && self.natural_size(cx).is_some();
         div()
             .flex()
             .items_center()
@@ -742,6 +936,13 @@ impl InsertImageForm {
 
 impl Render for InsertImageForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 자르는 동안은 자르기 화면만 보인다(넣기·취소는 그대로 쓴다).
+        if self.cropping {
+            match self.active_cropper(cx) {
+                Some(cropper) => return div().child(cropper.clone()).into_any_element(),
+                None => self.cropping = false,
+            }
+        }
         let pal = Palette::from_theme(cx.theme());
         let form = cx.entity().downgrade();
         let tabs = TabBar::new("insert-image-source")
@@ -848,6 +1049,7 @@ impl Render for InsertImageForm {
                 t!("insert.image.caption"),
                 Input::new(&self.caption).focus_ring(false),
             ))
+            .into_any_element()
     }
 }
 
@@ -1113,7 +1315,9 @@ impl HanjiApp {
         let destination = match image {
             ImageSource::Existing(destination) => destination,
             ImageSource::Url(url) => url,
-            ImageSource::Downloaded(bytes, extension) => match self.attachment_base_of(sheet) {
+            // 자를 이미지는 대화상자가 먼저 잘라 `Bytes`로 넘긴다.
+            ImageSource::Cropped(..) => return false,
+            ImageSource::Bytes(bytes, extension) => match self.attachment_base_of(sheet) {
                 Some(base) => match library::attach_bytes(&base, &bytes, extension) {
                     Ok(relative) => relative,
                     Err(err) => {
