@@ -13,8 +13,8 @@ use crate::{
     FormatNumberedList, FormatQuote, ImportProject, InsertAudio, InsertExtension, InsertFootnote,
     InsertImage, InsertLink, InsertSpecialChar, InsertTable, InsertVideo, ManageExtensions,
     NewSheet, OpenDictation, OpenLibrary, OpenSettings, QuitApp, RunExtensionCommand, SaveSheet,
-    SearchSheets, SetTheme, ShowAbout, ToggleAssistant, ToggleBold, ToggleItalic, ToggleLineGroup,
-    ToggleSheetList, ToggleSidebar, theme,
+    SearchSheets, SetTheme, ShowAbout, SplitSheet, ToggleAssistant, ToggleBold, ToggleItalic,
+    ToggleLineGroup, ToggleSheetList, ToggleSidebar, theme,
 };
 
 /// 메뉴 트리.
@@ -130,6 +130,8 @@ pub(crate) fn build_menus(
         MenuItem::action(t!("menu.insert_extension"), InsertExtension),
         MenuItem::separator(),
         MenuItem::action(t!("menu.special_characters"), InsertSpecialChar),
+        MenuItem::separator(),
+        MenuItem::action(t!("menu.split_sheet"), SplitSheet),
     ]);
     menus.push(Menu::new(t!("menu.insert")).items(insert_items));
 

@@ -32,16 +32,16 @@ pub use book::{
     BookMeta, COVER_EXTENSIONS, COVER_STEM, add_attachment, attach_bytes, attachments_dir,
     image_extension, read_book, set_cover, write_book,
 };
-pub use document::{count_words, read_sheet, write_sheet};
+pub use document::{count_words, read_sheet, split_sheet, write_sheet};
 pub use files::{FileItem, FileKind, GroupKind, format_size, move_file};
 pub use images::{is_web_address, resolve_image_path};
 pub use layout::{FolderKind, initialize, inspect};
 pub use manuscript::{ManuscriptSheet, manuscript_sheets};
 pub use meta::{
     adopt_project_dir, append_sheet, create_group, create_project, create_sheet, glue_sheets,
-    move_group, move_group_beside, move_selected_sheets, move_sheet, move_sheets_between,
-    move_to_trash, set_sort, set_sort_descending, trash_sheets, unglue_sheets, update_group,
-    update_project,
+    insert_split_sheet, move_group, move_group_beside, move_selected_sheets, move_sheet,
+    move_sheets_between, move_to_trash, set_sort, set_sort_descending, trash_sheets, unglue_sheets,
+    update_group, update_project,
 };
 pub use preview::{Preview, read_preview};
 pub use search::{SearchHit, search_sheets};

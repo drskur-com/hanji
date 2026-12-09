@@ -50,6 +50,7 @@ actions!(
     writer,
     [
         NewSheet,
+        SplitSheet,
         SaveSheet,
         InsertImage,
         InsertVideo,

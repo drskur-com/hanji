@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::library_panel::{DraggedGroups, GroupDrop};
 use super::{GroupFamily, HanjiApp, Selection};
-use crate::{APP_NAME, NewSheet, config, library, watch};
+use crate::{APP_NAME, NewSheet, SplitSheet, config, library, text_transform, watch};
 
 /// 정렬 메뉴에서 고른 것.
 #[derive(Clone, Copy)]
@@ -929,6 +929,65 @@ impl HanjiApp {
             })
             .ok();
         }));
+    }
+
+    /// 커서 뒤 본문을 같은 폴더의 새 시트로 옮기고 연다.
+    pub(super) fn on_split_sheet(
+        &mut self,
+        _: &SplitSheet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(lib), Some(editor)) = (&self.library, &self.editor) else {
+            self.notify(t!("common.open_sheet_first"), window, cx);
+            return;
+        };
+        let state = editor.state().read(cx);
+        if !state.is_editable() {
+            self.notify(t!("editor.split.readonly"), window, cx);
+            return;
+        }
+        let text = state.value();
+        let Some((before, after)) = text
+            .split_at_checked(state.cursor())
+            .filter(|(before, after)| !before.trim().is_empty() && !after.trim().is_empty())
+        else {
+            self.notify(t!("editor.split.place_cursor"), window, cx);
+            return;
+        };
+        let source = editor.path().to_path_buf();
+        let root = lib.root.clone();
+        let path = match library::split_sheet(
+            &source,
+            &text_transform::to_markdown(before),
+            &text_transform::to_markdown(after),
+        ) {
+            Ok(path) => path,
+            Err(err) => {
+                self.notify(t!("editor.split.failed", err = err), window, cx);
+                return;
+            }
+        };
+        // 시트를 바꿀 때 기존 에디터의 전체 본문을 다시 저장하지 않는다.
+        if let Some(editor) = &mut self.editor {
+            editor.mark_saved(&source);
+        }
+
+        if let Some(dir) = source.parent()
+            && self.sort_for(dir).mode == library::SortMode::Manual
+            && let Some(group) = self
+                .library
+                .as_mut()
+                .and_then(|lib| lib.find_group_mut(dir))
+            && let Err(err) = library::insert_split_sheet(group, &source, &path)
+        {
+            self.notify(t!("library.sheet.order_save_failed", err = err), window, cx);
+        }
+        match library::scan(&root) {
+            Ok(scanned) => self.library = Some(scanned),
+            Err(err) => self.notify(t!("library.reread_failed", err = err), window, cx),
+        }
+        self.open_linked_sheet(path, window, cx);
     }
 
     /// 현재 선택한 그룹에 빈 시트를 만들고 선택한다.

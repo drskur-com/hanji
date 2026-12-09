@@ -729,6 +729,7 @@ impl Render for HanjiApp {
             .bg(pal.background)
             .text_color(pal.foreground)
             .on_action(cx.listener(Self::on_new_sheet))
+            .on_action(cx.listener(Self::on_split_sheet))
             .on_action(cx.listener(Self::on_save_sheet))
             .on_action(cx.listener(Self::on_compile_project))
             .on_action(cx.listener(Self::on_insert_image))

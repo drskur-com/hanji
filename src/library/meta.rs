@@ -942,6 +942,19 @@ pub fn append_sheet(group: &mut Group, path: &Path) -> io::Result<()> {
     write_order_and_glue(group, before)
 }
 
+/// 수동 정렬에서 나눈 시트를 원본 바로 뒤에 넣고, 원본이 속한 접합 묶음에 함께 넣는다.
+pub fn insert_split_sheet(group: &mut Group, original: &Path, path: &Path) -> io::Result<()> {
+    let Some(index) = group.sheets.iter().position(|sheet| sheet.path == original) else {
+        return Err(io::ErrorKind::NotFound.into());
+    };
+    let before = group.sheets.clone();
+    let mut split = super::sheet_from_path(path);
+    split.glued = (index > 0 && group.sheets[index].glued)
+        || group.sheets.get(index + 1).is_some_and(|next| next.glued);
+    group.sheets.insert(index + 1, split);
+    write_order_and_glue(group, before)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1681,6 +1694,32 @@ mod tests {
         assert_eq!(rescanned.icon.as_deref(), Some("inbox"));
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn insert_split_sheet_keeps_manual_order_and_existing_glue() {
+        let dir = temp_dir("split-sheet-order");
+        let a = create_sheet(&dir).unwrap();
+        let b = create_sheet(&dir).unwrap();
+        let c = create_sheet(&dir).unwrap();
+        let mut group = scan_group(&dir, false).unwrap();
+        for path in [&a, &b, &c] {
+            append_sheet(&mut group, path).unwrap();
+        }
+        glue_sheets(&mut group, 0..2).unwrap();
+
+        let split_a = create_sheet(&dir).unwrap();
+        let split_c = create_sheet(&dir).unwrap();
+        insert_split_sheet(&mut group, &a, &split_a).unwrap();
+        insert_split_sheet(&mut group, &c, &split_c).unwrap();
+
+        let rescanned = scan_group(&dir, false).unwrap();
+        let order: Vec<_> = rescanned.sheets.iter().map(|sheet| &sheet.path).collect();
+        assert_eq!(order, vec![&a, &split_a, &b, &c, &split_c]);
+        let glued: Vec<_> = rescanned.sheets.iter().map(|sheet| sheet.glued).collect();
+        assert_eq!(glued, vec![false, true, true, false, false]);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
